@@ -6,13 +6,12 @@
 #if RESHADE_GUI
 
 #include "runtime.hpp"
-#include "runtime_internal.hpp"
+#include "runtime_effect.hpp"
 #include "version.h"
 #include "dll_log.hpp"
 #include "dll_resources.hpp"
 #include "ini_file.hpp"
 #include "addon_manager.hpp"
-#include "input.hpp"
 #include "imgui_widgets.hpp"
 #include "localization.hpp"
 #include "platform_utils.hpp"
@@ -139,6 +138,9 @@ void reshade::runtime::deinit_gui()
 void reshade::runtime::build_font_atlas()
 {
 	_imgui_context->Style.FontSizeBase = _font_size;
+	// Adjust default font size based on the vertical resolution
+	if (float &font_scale = _imgui_context->Style.FontScaleMain; font_scale == 0.0f)
+		font_scale = _height >= 2160 ? 2.0f : _height >= 1440 ? 1.5f : 1.0f;
 
 	if (!_rebuild_font_atlas)
 		return;
@@ -283,10 +285,10 @@ void reshade::runtime::build_font_atlas()
 
 void reshade::runtime::load_config_gui(const ini_file &config)
 {
-	if (_input_gamepad != nullptr)
+	if (_gamepad_navigation)
 		_imgui_context->IO.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
 	else
-		_imgui_context->IO.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+		_imgui_context->IO.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad, _imgui_context->IO.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
 
 	const auto config_get = [&config](const std::string &section, const std::string &key, auto &values) {
 		if (config.get(section, key, values))
@@ -329,7 +331,8 @@ void reshade::runtime::load_config_gui(const ini_file &config)
 	config.get("STYLE", "EditorStyleIndex", _editor_style_index);
 	config.get("STYLE", "Font", _font_path);
 	config.get("STYLE", "FontSize", _font_size);
-	config.get("STYLE", "FontScale", _imgui_context->Style.FontScaleMain);
+	if (!config.get("STYLE", "FontScale", _imgui_context->Style.FontScaleMain) && _font_size == 13.0f)
+		_imgui_context->Style.FontScaleMain = 0.0f;
 	config.get("STYLE", "FPSScale", _fps_scale);
 	config.get("STYLE", "FrameRounding", imgui_style.FrameRounding);
 	config.get("STYLE", "GrabRounding", imgui_style.GrabRounding);
@@ -399,7 +402,7 @@ void reshade::runtime::save_config_gui(ini_file &config) const
 {
 	config.set("INPUT", "KeyOverlay", _overlay_key_data);
 	config.set("INPUT", "KeyFPS", _fps_key_data);
-	config.set("INPUT", "KeyFrametime", _frametime_key_data);
+	config.set("INPUT", "KeyFrameTime", _frametime_key_data);
 	config.set("INPUT", "InputProcessing", _input_processing_mode);
 
 #if RESHADE_LOCALIZATION
@@ -488,38 +491,41 @@ void reshade::runtime::load_custom_style()
 		colors[ImGuiCol_TextDisabled] = ImVec4(0.862745f, 0.862745f, 0.862745f, 0.58f);
 		colors[ImGuiCol_WindowBg] = ImVec4(0.117647f, 0.117647f, 0.117647f, 1.00f);
 		colors[ImGuiCol_ChildBg] = ImVec4(0.156863f, 0.156863f, 0.156863f, 0.00f);
+		colors[ImGuiCol_PopupBg] = ImVec4(0.117647f, 0.117647f, 0.117647f, 0.92f);
 		colors[ImGuiCol_Border] = ImVec4(0.862745f, 0.862745f, 0.862745f, 0.30f);
+		colors[ImGuiCol_BorderShadow] = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
 		colors[ImGuiCol_FrameBg] = ImVec4(0.156863f, 0.156863f, 0.156863f, 1.00f);
 		colors[ImGuiCol_FrameBgHovered] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.470588f);
 		colors[ImGuiCol_FrameBgActive] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.588235f);
 		colors[ImGuiCol_TitleBg] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.45f);
-		colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.35f);
 		colors[ImGuiCol_TitleBgActive] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.58f);
+		colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.35f);
 		colors[ImGuiCol_MenuBarBg] = ImVec4(0.156863f, 0.156863f, 0.156863f, 0.57f);
 		colors[ImGuiCol_ScrollbarBg] = ImVec4(0.156863f, 0.156863f, 0.156863f, 1.00f);
 		colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.31f);
 		colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.78f);
 		colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.392157f, 0.588235f, 0.941176f, 1.00f);
-		colors[ImGuiCol_PopupBg] = ImVec4(0.117647f, 0.117647f, 0.117647f, 0.92f);
 		colors[ImGuiCol_CheckMark] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.80f);
+		colors[ImGuiCol_CheckboxSelectedBg] = colors[ImGuiCol_FrameBg];
 		colors[ImGuiCol_SliderGrab] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.784314f);
 		colors[ImGuiCol_SliderGrabActive] = ImVec4(0.392157f, 0.588235f, 0.941176f, 1.00f);
 		colors[ImGuiCol_Button] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.44f);
 		colors[ImGuiCol_ButtonHovered] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.86f);
 		colors[ImGuiCol_ButtonActive] = ImVec4(0.392157f, 0.588235f, 0.941176f, 1.00f);
 		colors[ImGuiCol_Header] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.76f);
-		colors[ImGuiCol_HeaderHovered] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.86f);
-		colors[ImGuiCol_HeaderActive] = ImVec4(0.392157f, 0.588235f, 0.941176f, 1.00f);
-		colors[ImGuiCol_Separator] = ImVec4(0.862745f, 0.862745f, 0.862745f, 0.32f);
+		colors[ImGuiCol_HeaderHovered] = colors[ImGuiCol_ButtonHovered];
+		colors[ImGuiCol_HeaderActive] = colors[ImGuiCol_ButtonActive];
+		colors[ImGuiCol_Separator] = colors[ImGuiCol_Border];
 		colors[ImGuiCol_SeparatorHovered] = ImVec4(0.862745f, 0.862745f, 0.862745f, 0.78f);
 		colors[ImGuiCol_SeparatorActive] = ImVec4(0.862745f, 0.862745f, 0.862745f, 1.00f);
 		colors[ImGuiCol_ResizeGrip] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.20f);
 		colors[ImGuiCol_ResizeGripHovered] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.78f);
 		colors[ImGuiCol_ResizeGripActive] = ImVec4(0.392157f, 0.588235f, 0.941176f, 1.00f);
+		colors[ImGuiCol_InputTextCursor] = colors[ImGuiCol_Text];
+		colors[ImGuiCol_TabHovered] = colors[ImGuiCol_ButtonHovered];
 		colors[ImGuiCol_Tab] = colors[ImGuiCol_Button];
 		colors[ImGuiCol_TabSelected] = colors[ImGuiCol_ButtonActive];
 		colors[ImGuiCol_TabSelectedOverline] = colors[ImGuiCol_ButtonActive];
-		colors[ImGuiCol_TabHovered] = colors[ImGuiCol_ButtonHovered];
 		colors[ImGuiCol_TabDimmed] = ImLerp(colors[ImGuiCol_Tab], colors[ImGuiCol_TitleBg], 0.80f);
 		colors[ImGuiCol_TabDimmedSelected] = ImLerp(colors[ImGuiCol_TabSelected], colors[ImGuiCol_TitleBg], 0.40f);
 		colors[ImGuiCol_TabDimmedSelectedOverline] = colors[ImGuiCol_TabDimmedSelected];
@@ -530,114 +536,6 @@ void reshade::runtime::load_custom_style()
 		colors[ImGuiCol_PlotHistogram] = ImVec4(0.862745f, 0.862745f, 0.862745f, 0.63f);
 		colors[ImGuiCol_PlotHistogramHovered] = ImVec4(0.392157f, 0.588235f, 0.941176f, 1.00f);
 		colors[ImGuiCol_TextSelectedBg] = ImVec4(0.392157f, 0.588235f, 0.941176f, 0.43f);
-		break;
-	case 5:
-		colors[ImGuiCol_Text] = ImColor(0xff969483);
-		colors[ImGuiCol_TextDisabled] = ImColor(0xff756e58);
-		colors[ImGuiCol_WindowBg] = ImColor(0xff362b00);
-		colors[ImGuiCol_ChildBg] = ImColor();
-		colors[ImGuiCol_PopupBg] = ImColor(0xfc362b00); // Customized
-		colors[ImGuiCol_Border] = ImColor(0xff423607);
-		colors[ImGuiCol_BorderShadow] = ImColor();
-		colors[ImGuiCol_FrameBg] = ImColor(0xfc423607); // Customized
-		colors[ImGuiCol_FrameBgHovered] = ImColor(0xff423607);
-		colors[ImGuiCol_FrameBgActive] = ImColor(0xff423607);
-		colors[ImGuiCol_TitleBg] = ImColor(0xff362b00);
-		colors[ImGuiCol_TitleBgActive] = ImColor(0xff362b00);
-		colors[ImGuiCol_TitleBgCollapsed] = ImColor(0xff362b00);
-		colors[ImGuiCol_MenuBarBg] = ImColor(0xff423607);
-		colors[ImGuiCol_ScrollbarBg] = ImColor(0xff362b00);
-		colors[ImGuiCol_ScrollbarGrab] = ImColor(0xff423607);
-		colors[ImGuiCol_ScrollbarGrabHovered] = ImColor(0xff423607);
-		colors[ImGuiCol_ScrollbarGrabActive] = ImColor(0xff423607);
-		colors[ImGuiCol_CheckMark] = ImColor(0xff756e58);
-		colors[ImGuiCol_SliderGrab] = ImColor(0xff5e5025); // Customized
-		colors[ImGuiCol_SliderGrabActive] = ImColor(0xff5e5025); // Customized
-		colors[ImGuiCol_Button] = ImColor(0xff423607);
-		colors[ImGuiCol_ButtonHovered] = ImColor(0xff423607);
-		colors[ImGuiCol_ButtonActive] = ImColor(0xff362b00);
-		colors[ImGuiCol_Header] = ImColor(0xff423607);
-		colors[ImGuiCol_HeaderHovered] = ImColor(0xff423607);
-		colors[ImGuiCol_HeaderActive] = ImColor(0xff423607);
-		colors[ImGuiCol_Separator] = ImColor(0xff423607);
-		colors[ImGuiCol_SeparatorHovered] = ImColor(0xff423607);
-		colors[ImGuiCol_SeparatorActive] = ImColor(0xff423607);
-		colors[ImGuiCol_ResizeGrip] = ImColor(0xff423607);
-		colors[ImGuiCol_ResizeGripHovered] = ImColor(0xff423607);
-		colors[ImGuiCol_ResizeGripActive] = ImColor(0xff756e58);
-		colors[ImGuiCol_Tab] = ImColor(0xff362b00);
-		colors[ImGuiCol_TabHovered] = ImColor(0xff423607);
-		colors[ImGuiCol_TabSelected] = ImColor(0xff423607);
-		colors[ImGuiCol_TabSelectedOverline] = ImColor(0xff423607);
-		colors[ImGuiCol_TabDimmed] = ImColor(0xff362b00);
-		colors[ImGuiCol_TabDimmedSelected] = ImColor(0xff423607);
-		colors[ImGuiCol_TabDimmedSelectedOverline] = ImColor(0xff423607);
-		colors[ImGuiCol_DockingPreview] = ImColor(0xee837b65); // Customized
-		colors[ImGuiCol_DockingEmptyBg] = ImColor();
-		colors[ImGuiCol_PlotLines] = ImColor(0xff756e58);
-		colors[ImGuiCol_PlotLinesHovered] = ImColor(0xff756e58);
-		colors[ImGuiCol_PlotHistogram] = ImColor(0xff756e58);
-		colors[ImGuiCol_PlotHistogramHovered] = ImColor(0xff756e58);
-		colors[ImGuiCol_TextSelectedBg] = ImColor(0xff756e58);
-		colors[ImGuiCol_DragDropTarget] = ImColor(0xff756e58);
-		colors[ImGuiCol_NavCursor] = ImColor();
-		colors[ImGuiCol_NavWindowingHighlight] = ImColor(0xee969483); // Customized
-		colors[ImGuiCol_NavWindowingDimBg] = ImColor(0x20e3f6fd); // Customized
-		colors[ImGuiCol_ModalWindowDimBg] = ImColor(0x20e3f6fd); // Customized
-		break;
-	case 6:
-		colors[ImGuiCol_Text] = ImColor(0xff837b65);
-		colors[ImGuiCol_TextDisabled] = ImColor(0xffa1a193);
-		colors[ImGuiCol_WindowBg] = ImColor(0xffe3f6fd);
-		colors[ImGuiCol_ChildBg] = ImColor();
-		colors[ImGuiCol_PopupBg] = ImColor(0xfce3f6fd); // Customized
-		colors[ImGuiCol_Border] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_BorderShadow] = ImColor();
-		colors[ImGuiCol_FrameBg] = ImColor(0xfcd5e8ee); // Customized
-		colors[ImGuiCol_FrameBgHovered] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_FrameBgActive] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_TitleBg] = ImColor(0xffe3f6fd);
-		colors[ImGuiCol_TitleBgActive] = ImColor(0xffe3f6fd);
-		colors[ImGuiCol_TitleBgCollapsed] = ImColor(0xffe3f6fd);
-		colors[ImGuiCol_MenuBarBg] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_ScrollbarBg] = ImColor(0xffe3f6fd);
-		colors[ImGuiCol_ScrollbarGrab] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_ScrollbarGrabHovered] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_ScrollbarGrabActive] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_CheckMark] = ImColor(0xffa1a193);
-		colors[ImGuiCol_SliderGrab] = ImColor(0xffc3d3d9); // Customized
-		colors[ImGuiCol_SliderGrabActive] = ImColor(0xffc3d3d9); // Customized
-		colors[ImGuiCol_Button] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_ButtonHovered] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_ButtonActive] = ImColor(0xffe3f6fd);
-		colors[ImGuiCol_Header] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_HeaderHovered] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_HeaderActive] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_Separator] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_SeparatorHovered] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_SeparatorActive] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_ResizeGrip] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_ResizeGripHovered] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_ResizeGripActive] = ImColor(0xffa1a193);
-		colors[ImGuiCol_Tab] = ImColor(0xffe3f6fd);
-		colors[ImGuiCol_TabHovered] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_TabSelected] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_TabSelectedOverline] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_TabDimmed] = ImColor(0xffe3f6fd);
-		colors[ImGuiCol_TabDimmedSelected] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_TabDimmedSelectedOverline] = ImColor(0xffd5e8ee);
-		colors[ImGuiCol_DockingPreview] = ImColor(0xeea1a193); // Customized
-		colors[ImGuiCol_DockingEmptyBg] = ImColor();
-		colors[ImGuiCol_PlotLines] = ImColor(0xffa1a193);
-		colors[ImGuiCol_PlotLinesHovered] = ImColor(0xffa1a193);
-		colors[ImGuiCol_PlotHistogram] = ImColor(0xffa1a193);
-		colors[ImGuiCol_PlotHistogramHovered] = ImColor(0xffa1a193);
-		colors[ImGuiCol_TextSelectedBg] = ImColor(0xffa1a193);
-		colors[ImGuiCol_DragDropTarget] = ImColor(0xffa1a193);
-		colors[ImGuiCol_NavCursor] = ImColor();
-		colors[ImGuiCol_NavWindowingHighlight] = ImColor(0xee837b65); // Customized
-		colors[ImGuiCol_NavWindowingDimBg] = ImColor(0x20362b00); // Customized
-		colors[ImGuiCol_ModalWindowDimBg] = ImColor(0x20362b00); // Customized
 		break;
 	default:
 		for (ImGuiCol i = 0; i < ImGuiCol_COUNT; i++)
@@ -691,50 +589,6 @@ void reshade::runtime::load_custom_style()
 		_editor_palette[imgui::code_editor::color_current_line_fill_inactive] = 0x40808080;
 		_editor_palette[imgui::code_editor::color_current_line_edge] = 0x40000000;
 		break;
-	case 3: // Solarized Dark
-		_editor_palette[imgui::code_editor::color_default] = 0xff969483;
-		_editor_palette[imgui::code_editor::color_keyword] = 0xff0089b5;
-		_editor_palette[imgui::code_editor::color_number_literal] = 0xff98a12a;
-		_editor_palette[imgui::code_editor::color_string_literal] = 0xff98a12a;
-		_editor_palette[imgui::code_editor::color_punctuation] = 0xff969483;
-		_editor_palette[imgui::code_editor::color_preprocessor] = 0xff164bcb;
-		_editor_palette[imgui::code_editor::color_identifier] = 0xff969483;
-		_editor_palette[imgui::code_editor::color_known_identifier] = 0xff969483;
-		_editor_palette[imgui::code_editor::color_preprocessor_identifier] = 0xffc4716c;
-		_editor_palette[imgui::code_editor::color_comment] = 0xff756e58;
-		_editor_palette[imgui::code_editor::color_multiline_comment] = 0xff756e58;
-		_editor_palette[imgui::code_editor::color_background] = 0xff362b00;
-		_editor_palette[imgui::code_editor::color_cursor] = 0xff969483;
-		_editor_palette[imgui::code_editor::color_selection] = 0xa0756e58;
-		_editor_palette[imgui::code_editor::color_error_marker] = 0x7f2f32dc;
-		_editor_palette[imgui::code_editor::color_warning_marker] = 0x7f0089b5;
-		_editor_palette[imgui::code_editor::color_line_number] = 0xff756e58;
-		_editor_palette[imgui::code_editor::color_current_line_fill] = 0x7f423607;
-		_editor_palette[imgui::code_editor::color_current_line_fill_inactive] = 0x7f423607;
-		_editor_palette[imgui::code_editor::color_current_line_edge] = 0x7f423607;
-		break;
-	case 4: // Solarized Light
-		_editor_palette[imgui::code_editor::color_default] = 0xff837b65;
-		_editor_palette[imgui::code_editor::color_keyword] = 0xff0089b5;
-		_editor_palette[imgui::code_editor::color_number_literal] = 0xff98a12a;
-		_editor_palette[imgui::code_editor::color_string_literal] = 0xff98a12a;
-		_editor_palette[imgui::code_editor::color_punctuation] = 0xff756e58;
-		_editor_palette[imgui::code_editor::color_preprocessor] = 0xff164bcb;
-		_editor_palette[imgui::code_editor::color_identifier] = 0xff837b65;
-		_editor_palette[imgui::code_editor::color_known_identifier] = 0xff837b65;
-		_editor_palette[imgui::code_editor::color_preprocessor_identifier] = 0xffc4716c;
-		_editor_palette[imgui::code_editor::color_comment] = 0xffa1a193;
-		_editor_palette[imgui::code_editor::color_multiline_comment] = 0xffa1a193;
-		_editor_palette[imgui::code_editor::color_background] = 0xffe3f6fd;
-		_editor_palette[imgui::code_editor::color_cursor] = 0xff837b65;
-		_editor_palette[imgui::code_editor::color_selection] = 0x60a1a193;
-		_editor_palette[imgui::code_editor::color_error_marker] = 0x7f2f32dc;
-		_editor_palette[imgui::code_editor::color_warning_marker] = 0x7f0089b5;
-		_editor_palette[imgui::code_editor::color_line_number] = 0xffa1a193;
-		_editor_palette[imgui::code_editor::color_current_line_fill] = 0x7fd5e8ee;
-		_editor_palette[imgui::code_editor::color_current_line_fill_inactive] = 0x7fd5e8ee;
-		_editor_palette[imgui::code_editor::color_current_line_edge] = 0x7fd5e8ee;
-		break;
 	case 2:
 	default:
 		ImVec4 value;
@@ -771,32 +625,25 @@ void reshade::runtime::draw_gui()
 	bool show_overlay = _show_overlay;
 	api::input_source show_overlay_source = _imgui_context->NavInputSource == ImGuiInputSource_Mouse ? api::input_source::mouse : api::input_source::keyboard;
 
-	if (_input != nullptr)
-	{
-		if (_show_overlay && !_ignore_shortcuts && _input->is_key_pressed(input::key_escape) &&
-			(_input_processing_mode == 2 || (_input_processing_mode == 1 && (_imgui_context->IO.WantCaptureMouse || _imgui_context->IO.WantCaptureKeyboard))) && !_imgui_context->IO.NavVisible)
-			show_overlay = false; // Close when pressing the escape button, input focus is on the overlay and not currently navigating with the keyboard
-		else if (!_ignore_shortcuts && _input->is_key_pressed(_overlay_key_data, _force_shortcut_modifiers) && _imgui_context->ActiveId == 0)
-			show_overlay = !_show_overlay;
+	if (_show_overlay && !_ignore_shortcuts && is_key_pressed(0x1B /* VK_ESCAPE */) &&
+		(_input_processing_mode == 2 || (_input_processing_mode == 1 && (_imgui_context->IO.WantCaptureMouse || _imgui_context->IO.WantCaptureKeyboard))) && !_imgui_context->IO.NavVisible)
+		show_overlay = false; // Close when pressing the escape button, input focus is on the overlay and not currently navigating with the keyboard
+	else if (!_ignore_shortcuts && is_key_pressed(_overlay_key_data) && _imgui_context->ActiveId == 0)
+		show_overlay = !_show_overlay;
 
-		if (!_ignore_shortcuts)
-		{
-			if (_input->is_key_pressed(_fps_key_data, _force_shortcut_modifiers))
-				_show_fps = _show_fps ? 0 : 1;
-			if (_input->is_key_pressed(_frametime_key_data, _force_shortcut_modifiers))
-				_show_frametime = _show_frametime ? 0 : 1;
-		}
+	if (!_ignore_shortcuts)
+	{
+		if (is_key_pressed(_fps_key_data))
+			_show_fps = _show_fps ? 0 : 1;
+		if (is_key_pressed(_frametime_key_data))
+			_show_frametime = _show_frametime ? 0 : 1;
 	}
 
-	if (_input_gamepad != nullptr)
+	// Gamepad state is passed on to ImGui every frame (even if no GUI elements are drawn), so that the button combination to open the overlay is detected
+	if (_gamepad_navigation && update_gamepad_input())
 	{
-		if (_input_gamepad->is_button_down(input_gamepad::button_left_shoulder) &&
-			_input_gamepad->is_button_down(input_gamepad::button_right_shoulder) &&
-			_input_gamepad->is_button_pressed(input_gamepad::button_start))
-		{
-			show_overlay = !_show_overlay;
-			show_overlay_source = api::input_source::gamepad;
-		}
+		show_overlay = !_show_overlay;
+		show_overlay_source = api::input_source::gamepad;
 	}
 
 	if (show_overlay != _show_overlay)
@@ -805,7 +652,7 @@ void reshade::runtime::draw_gui()
 	// Only show the splash banner until it has disappeared once in this process, so swap chain recreation (level transitions etc.) does not bring it back
 	static bool s_splash_finished = false;
 	static bool s_splash_was_shown = false;
-	const bool show_splash_window = !s_splash_finished && _show_splash && (is_loading() || (_reload_count <= 1 && (_last_present_time - _last_reload_time) < std::chrono::seconds(5)) || (!_show_overlay && _tutorial_index == 0 && _input != nullptr));
+	const bool show_splash_window = !s_splash_finished && _show_splash && (is_loading() || (_reload_count <= 1 && (_last_present_time - _last_reload_time) < std::chrono::seconds(5)) || (!_show_overlay && _tutorial_index == 0 && get_hwnd() != nullptr));
 	if (show_splash_window)
 		s_splash_was_shown = true;
 	else if (s_splash_was_shown)
@@ -845,12 +692,13 @@ void reshade::runtime::draw_gui()
 #endif
 		)
 	{
-		if (_primary_input_handler && _input != nullptr)
-		{
-			_input->block_mouse_input(_block_input_next_frame);
-			_input->block_keyboard_input(_block_input_next_frame);
-			_input->block_mouse_cursor_warping(_block_input_next_frame);
-		}
+		block_mouse_input(_block_input_next_frame);
+		block_keyboard_input(_block_input_next_frame);
+		block_mouse_cursor_warping(_block_input_next_frame);
+
+		// Discard any input events that were queued (e.g. gamepad state), since they are not processed without a new ImGui frame and would otherwise pile up
+		// This is fine, since all input is passed on as state rather than as transitions, so the next frame will queue events for anything that changed in the meantime
+		_imgui_context->InputEventsQueue.resize(0);
 		return; // Early-out to avoid costly ImGui calls when no GUI elements are on the screen
 	}
 
@@ -863,183 +711,143 @@ void reshade::runtime::draw_gui()
 	imgui_io.DeltaTime = _last_frame_duration.count() * 1e-9f;
 	imgui_io.DisplaySize.x = static_cast<float>(_width);
 	imgui_io.DisplaySize.y = static_cast<float>(_height);
+	imgui_io.MouseDrawCursor = _show_overlay && (!_should_save_screenshot || !_screenshot_save_gui);
 
-	if (_input != nullptr)
-	{
-		imgui_io.MouseDrawCursor = _show_overlay && (!_should_save_screenshot || !_screenshot_save_gui);
-
-		// Scale mouse position in case render resolution does not match the window size
-		unsigned int max_position[2];
-		_input->max_mouse_position(max_position);
+	// Scale mouse position in case render resolution does not match the window size
+	if (_max_mouse_position[0] != 0 && _max_mouse_position[1] != 0)
 		imgui_io.AddMousePosEvent(
-			_input->mouse_position_x() * (imgui_io.DisplaySize.x / max_position[0]),
-			_input->mouse_position_y() * (imgui_io.DisplaySize.y / max_position[1]));
+			_mouse_position[0] * (imgui_io.DisplaySize.x / _max_mouse_position[0]),
+			_mouse_position[1] * (imgui_io.DisplaySize.y / _max_mouse_position[1]));
+	else
+		imgui_io.AddMousePosEvent(
+			static_cast<float>(_mouse_position[0]),
+			static_cast<float>(_mouse_position[1]));
 
-		// Add wheel delta to the current absolute mouse wheel position
-		imgui_io.AddMouseWheelEvent(0.0f, _input->mouse_wheel_delta());
+	// Add wheel delta to the current absolute mouse wheel position
+	imgui_io.AddMouseWheelEvent(0.0f, _mouse_wheel_delta);
 
-		// Update all the button states
-		constexpr std::pair<ImGuiKey, unsigned int> key_mappings[] = {
-			{ ImGuiKey_Tab, input::key_tab },
-			{ ImGuiKey_LeftArrow, input::key_left },
-			{ ImGuiKey_RightArrow, input::key_right },
-			{ ImGuiKey_UpArrow, input::key_up },
-			{ ImGuiKey_DownArrow, input::key_down },
-			{ ImGuiKey_PageUp, input::key_page_up },
-			{ ImGuiKey_PageDown, input::key_page_down },
-			{ ImGuiKey_End, input::key_end },
-			{ ImGuiKey_Home, input::key_home },
-			{ ImGuiKey_Insert, input::key_insert },
-			{ ImGuiKey_Delete, input::key_delete },
-			{ ImGuiKey_Backspace, input::key_backspace },
-			{ ImGuiKey_Space, input::key_space },
-			{ ImGuiKey_Enter, input::key_return },
-			{ ImGuiKey_Escape, input::key_escape },
-			{ ImGuiKey_LeftCtrl, input::key_left_ctrl },
-			{ ImGuiKey_LeftShift, input::key_left_shift },
-			{ ImGuiKey_LeftAlt, input::key_left_alt },
-			{ ImGuiKey_LeftSuper, input::key_left_windows },
-			{ ImGuiKey_RightCtrl, input::key_right_ctrl },
-			{ ImGuiKey_RightShift, input::key_right_shift },
-			{ ImGuiKey_RightAlt, input::key_right_alt },
-			{ ImGuiKey_RightSuper, input::key_right_windows },
-			{ ImGuiKey_Menu, input::key_application },
-			{ ImGuiKey_0, '0' },
-			{ ImGuiKey_1, '1' },
-			{ ImGuiKey_2, '2' },
-			{ ImGuiKey_3, '3' },
-			{ ImGuiKey_4, '4' },
-			{ ImGuiKey_5, '5' },
-			{ ImGuiKey_6, '6' },
-			{ ImGuiKey_7, '7' },
-			{ ImGuiKey_8, '8' },
-			{ ImGuiKey_9, '9' },
-			{ ImGuiKey_A, 'A' },
-			{ ImGuiKey_B, 'B' },
-			{ ImGuiKey_C, 'C' },
-			{ ImGuiKey_D, 'D' },
-			{ ImGuiKey_E, 'E' },
-			{ ImGuiKey_F, 'F' },
-			{ ImGuiKey_G, 'G' },
-			{ ImGuiKey_H, 'H' },
-			{ ImGuiKey_I, 'I' },
-			{ ImGuiKey_J, 'J' },
-			{ ImGuiKey_K, 'K' },
-			{ ImGuiKey_L, 'L' },
-			{ ImGuiKey_M, 'M' },
-			{ ImGuiKey_N, 'N' },
-			{ ImGuiKey_O, 'O' },
-			{ ImGuiKey_P, 'P' },
-			{ ImGuiKey_Q, 'Q' },
-			{ ImGuiKey_R, 'R' },
-			{ ImGuiKey_S, 'S' },
-			{ ImGuiKey_T, 'T' },
-			{ ImGuiKey_U, 'U' },
-			{ ImGuiKey_V, 'V' },
-			{ ImGuiKey_W, 'W' },
-			{ ImGuiKey_X, 'X' },
-			{ ImGuiKey_Y, 'Y' },
-			{ ImGuiKey_Z, 'Z' },
-			{ ImGuiKey_F1, input::key_f1 },
-			{ ImGuiKey_F2, input::key_f2 },
-			{ ImGuiKey_F3, input::key_f3 },
-			{ ImGuiKey_F4, input::key_f4 },
-			{ ImGuiKey_F5, input::key_f5 },
-			{ ImGuiKey_F6, input::key_f6 },
-			{ ImGuiKey_F7, input::key_f7 },
-			{ ImGuiKey_F8, input::key_f8 },
-			{ ImGuiKey_F9, input::key_f9 },
-			{ ImGuiKey_F10, input::key_f10 },
-			{ ImGuiKey_F11, input::key_f11 },
-			{ ImGuiKey_F12, input::key_f12 },
-			{ ImGuiKey_Apostrophe, input::key_apostrophe },
-			{ ImGuiKey_Comma, input::key_comma },
-			{ ImGuiKey_Minus, input::key_minus },
-			{ ImGuiKey_Period, input::key_period },
-			{ ImGuiKey_Slash, input::key_slash },
-			{ ImGuiKey_Semicolon, input::key_semicolon },
-			{ ImGuiKey_Equal, input::key_plus },
-			{ ImGuiKey_LeftBracket, input::key_left_bracket },
-			{ ImGuiKey_Backslash, input::key_backslash },
-			{ ImGuiKey_RightBracket, input::key_right_bracket },
-			{ ImGuiKey_GraveAccent, input::key_grave_accent },
-			{ ImGuiKey_CapsLock, input::key_caps_lock },
-			{ ImGuiKey_ScrollLock, input::key_scroll_lock },
-			{ ImGuiKey_NumLock, input::key_num_lock },
-			{ ImGuiKey_PrintScreen, input::key_print_screen },
-			{ ImGuiKey_Pause, input::key_pause },
-			{ ImGuiKey_Keypad0, input::key_numpad_0 },
-			{ ImGuiKey_Keypad1, input::key_numpad_1 },
-			{ ImGuiKey_Keypad2, input::key_numpad_2 },
-			{ ImGuiKey_Keypad3, input::key_numpad_3 },
-			{ ImGuiKey_Keypad4, input::key_numpad_4 },
-			{ ImGuiKey_Keypad5, input::key_numpad_5 },
-			{ ImGuiKey_Keypad6, input::key_numpad_6 },
-			{ ImGuiKey_Keypad7, input::key_numpad_7 },
-			{ ImGuiKey_Keypad8, input::key_numpad_8 },
-			{ ImGuiKey_Keypad9, input::key_numpad_9 },
-			{ ImGuiKey_KeypadDecimal, input::key_numpad_decimal },
-			{ ImGuiKey_KeypadDivide, input::key_numpad_divide },
-			{ ImGuiKey_KeypadMultiply, input::key_numpad_multiply },
-			{ ImGuiKey_KeypadSubtract, input::key_numpad_subtract },
-			{ ImGuiKey_KeypadAdd, input::key_numpad_add },
-			{ ImGuiMod_Ctrl, input::key_ctrl },
-			{ ImGuiMod_Shift, input::key_shift },
-			{ ImGuiMod_Alt, input::key_alt },
-			{ ImGuiMod_Super, input::key_application },
-		};
+	// Update all the button states
+	constexpr std::pair<ImGuiKey, unsigned int> key_mappings[] = {
+		{ ImGuiKey_Tab, 0x09 }, // VK_TAB
+		{ ImGuiKey_LeftArrow, 0x25 }, // VK_LEFT
+		{ ImGuiKey_RightArrow, 0x27 }, // VK_RIGHT
+		{ ImGuiKey_UpArrow, 0x26 }, // VK_UP
+		{ ImGuiKey_DownArrow, 0x28 }, // VK_DOWN
+		{ ImGuiKey_PageUp, 0x21 }, // VK_PRIOR
+		{ ImGuiKey_PageDown, 0x22 }, // VK_NEXT
+		{ ImGuiKey_End, 0x23 }, // VK_END
+		{ ImGuiKey_Home, 0x24 }, // VK_HOME
+		{ ImGuiKey_Insert, 0x2D }, // VK_INSERT
+		{ ImGuiKey_Delete, 0x2E }, // VK_DELETE
+		{ ImGuiKey_Backspace, 0x08 }, // VK_BACK
+		{ ImGuiKey_Space, 0x20 }, // VK_SPACE
+		{ ImGuiKey_Enter, 0x0D }, // VK_RETURN
+		{ ImGuiKey_Escape, 0x1B }, // VK_ESCAPE
+		{ ImGuiKey_LeftCtrl, 0xA2 }, // VK_LCONTROL
+		{ ImGuiKey_LeftShift, 0xA0 }, // VK_LSHIFT
+		{ ImGuiKey_LeftAlt, 0xA4 }, // VK_LMENU
+		{ ImGuiKey_LeftSuper, 0x5B }, // VK_LWIN
+		{ ImGuiKey_RightCtrl, 0xA3 }, // VK_RCONTROL
+		{ ImGuiKey_RightShift, 0xA1 }, // VK_RSHIFT
+		{ ImGuiKey_RightAlt, 0xA5 }, // VK_RMENU
+		{ ImGuiKey_RightSuper, 0x5C }, // VK_RWIN
+		{ ImGuiKey_Menu, 0x5D }, // VK_APPS
+		{ ImGuiKey_0, '0' },
+		{ ImGuiKey_1, '1' },
+		{ ImGuiKey_2, '2' },
+		{ ImGuiKey_3, '3' },
+		{ ImGuiKey_4, '4' },
+		{ ImGuiKey_5, '5' },
+		{ ImGuiKey_6, '6' },
+		{ ImGuiKey_7, '7' },
+		{ ImGuiKey_8, '8' },
+		{ ImGuiKey_9, '9' },
+		{ ImGuiKey_A, 'A' },
+		{ ImGuiKey_B, 'B' },
+		{ ImGuiKey_C, 'C' },
+		{ ImGuiKey_D, 'D' },
+		{ ImGuiKey_E, 'E' },
+		{ ImGuiKey_F, 'F' },
+		{ ImGuiKey_G, 'G' },
+		{ ImGuiKey_H, 'H' },
+		{ ImGuiKey_I, 'I' },
+		{ ImGuiKey_J, 'J' },
+		{ ImGuiKey_K, 'K' },
+		{ ImGuiKey_L, 'L' },
+		{ ImGuiKey_M, 'M' },
+		{ ImGuiKey_N, 'N' },
+		{ ImGuiKey_O, 'O' },
+		{ ImGuiKey_P, 'P' },
+		{ ImGuiKey_Q, 'Q' },
+		{ ImGuiKey_R, 'R' },
+		{ ImGuiKey_S, 'S' },
+		{ ImGuiKey_T, 'T' },
+		{ ImGuiKey_U, 'U' },
+		{ ImGuiKey_V, 'V' },
+		{ ImGuiKey_W, 'W' },
+		{ ImGuiKey_X, 'X' },
+		{ ImGuiKey_Y, 'Y' },
+		{ ImGuiKey_Z, 'Z' },
+		{ ImGuiKey_F1, 0x70 }, // VK_F1
+		{ ImGuiKey_F2, 0x71 }, // VK_F2
+		{ ImGuiKey_F3, 0x72 }, // VK_F3
+		{ ImGuiKey_F4, 0x73 }, // VK_F4
+		{ ImGuiKey_F5, 0x74 }, // VK_F5
+		{ ImGuiKey_F6, 0x75 }, // VK_F6
+		{ ImGuiKey_F7, 0x76 }, // VK_F7
+		{ ImGuiKey_F8, 0x77 }, // VK_F8
+		{ ImGuiKey_F9, 0x78 }, // VK_F9
+		{ ImGuiKey_F10, 0x79 }, // VK_F10
+		{ ImGuiKey_F11, 0x7A }, // VK_F11
+		{ ImGuiKey_F12, 0x7B }, // VK_F12
+		{ ImGuiKey_Apostrophe, 0xDE }, // VK_OEM_7
+		{ ImGuiKey_Comma, 0xBC }, // VK_OEM_COMMA
+		{ ImGuiKey_Minus, 0xBD }, // VK_OEM_MINUS
+		{ ImGuiKey_Period, 0xBE }, // VK_OEM_PERIOD
+		{ ImGuiKey_Slash, 0xBF }, // VK_OEM_2
+		{ ImGuiKey_Semicolon, 0xBA }, // VK_OEM_1
+		{ ImGuiKey_Equal, 0xBB }, // VK_OEM_PLUS
+		{ ImGuiKey_LeftBracket, 0xDB }, // VK_OEM_4
+		{ ImGuiKey_Backslash, 0xDC }, // VK_OEM_5
+		{ ImGuiKey_RightBracket, 0xDD }, // VK_OEM_6
+		{ ImGuiKey_GraveAccent, 0xC0 }, // VK_OEM_3
+		{ ImGuiKey_CapsLock, 0x14 }, // VK_CAPITAL
+		{ ImGuiKey_ScrollLock, 0x91 }, // VK_SCROLL
+		{ ImGuiKey_NumLock, 0x90 }, // VK_NUMLOCK
+		{ ImGuiKey_PrintScreen, 0x2C }, // VK_SNAPSHOT
+		{ ImGuiKey_Pause, 0x13 }, // VK_PAUSE
+		{ ImGuiKey_Keypad0, 0x60 }, // VK_NUMPAD0
+		{ ImGuiKey_Keypad1, 0x61 }, // VK_NUMPAD1
+		{ ImGuiKey_Keypad2, 0x62 }, // VK_NUMPAD2
+		{ ImGuiKey_Keypad3, 0x63 }, // VK_NUMPAD3
+		{ ImGuiKey_Keypad4, 0x64 }, // VK_NUMPAD4
+		{ ImGuiKey_Keypad5, 0x65 }, // VK_NUMPAD5
+		{ ImGuiKey_Keypad6, 0x66 }, // VK_NUMPAD6
+		{ ImGuiKey_Keypad7, 0x67 }, // VK_NUMPAD7
+		{ ImGuiKey_Keypad8, 0x68 }, // VK_NUMPAD8
+		{ ImGuiKey_Keypad9, 0x69 }, // VK_NUMPAD9
+		{ ImGuiKey_KeypadDecimal, 0x6E }, // VK_DECIMAL
+		{ ImGuiKey_KeypadDivide, 0x6F }, // VK_DIVIDE
+		{ ImGuiKey_KeypadMultiply, 0x6A }, // VK_MULTIPLY
+		{ ImGuiKey_KeypadSubtract, 0x6D }, // VK_SUBTRACT
+		{ ImGuiKey_KeypadAdd, 0x6B }, // VK_ADD
+		{ ImGuiMod_Ctrl, 0x11 }, // VK_CONTROL
+		{ ImGuiMod_Shift, 0x10 }, // VK_SHIFT
+		{ ImGuiMod_Alt, 0x12 }, // VK_MENU
+		{ ImGuiMod_Super, 0x5D }, // VK_APPS
+	};
 
-		for (const std::pair<ImGuiKey, unsigned int> &mapping : key_mappings)
-			imgui_io.AddKeyEvent(mapping.first, _input->is_key_down(mapping.second));
-		for (ImGuiMouseButton i = 0; i < ImGuiMouseButton_COUNT; i++)
-			imgui_io.AddMouseButtonEvent(i, _input->is_mouse_button_down(i));
-		for (ImWchar16 c : _input->text_input())
-			imgui_io.AddInputCharacterUTF16(c);
-	}
-
-	if (_input_gamepad != nullptr)
-	{
-		if (_input_gamepad->is_connected())
-		{
-			imgui_io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-
-			constexpr std::pair<ImGuiKey, input_gamepad::button> button_mappings[] = {
-				{ ImGuiKey_GamepadStart, input_gamepad::button_start },
-				{ ImGuiKey_GamepadBack, input_gamepad::button_back },
-				{ ImGuiKey_GamepadFaceLeft, input_gamepad::button_x },
-				{ ImGuiKey_GamepadFaceRight, input_gamepad::button_b },
-				{ ImGuiKey_GamepadFaceUp, input_gamepad::button_y },
-				{ ImGuiKey_GamepadFaceDown, input_gamepad::button_a },
-				{ ImGuiKey_GamepadDpadLeft, input_gamepad::button_dpad_left },
-				{ ImGuiKey_GamepadDpadRight, input_gamepad::button_dpad_right },
-				{ ImGuiKey_GamepadDpadUp, input_gamepad::button_dpad_up },
-				{ ImGuiKey_GamepadDpadDown, input_gamepad::button_dpad_down },
-				{ ImGuiKey_GamepadL1, input_gamepad::button_left_shoulder },
-				{ ImGuiKey_GamepadR1, input_gamepad::button_right_shoulder },
-				{ ImGuiKey_GamepadL3, input_gamepad::button_left_thumb },
-				{ ImGuiKey_GamepadR3, input_gamepad::button_right_thumb },
-			};
-
-			for (const std::pair<ImGuiKey, input_gamepad::button> &mapping : button_mappings)
-				imgui_io.AddKeyEvent(mapping.first, _input_gamepad->is_button_down(mapping.second));
-
-			imgui_io.AddKeyAnalogEvent(ImGuiKey_GamepadL2, _input_gamepad->left_trigger_position() != 0.0f, _input_gamepad->left_trigger_position());
-			imgui_io.AddKeyAnalogEvent(ImGuiKey_GamepadR2, _input_gamepad->right_trigger_position() != 0.0f, _input_gamepad->right_trigger_position());
-			imgui_io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickLeft, _input_gamepad->left_thumb_axis_x() < 0.0f, -std::min(_input_gamepad->left_thumb_axis_x(), 0.0f));
-			imgui_io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickRight, _input_gamepad->left_thumb_axis_x() > 0.0f, std::max(_input_gamepad->left_thumb_axis_x(), 0.0f));
-			imgui_io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickUp, _input_gamepad->left_thumb_axis_y() > 0.0f, std::max(_input_gamepad->left_thumb_axis_y(), 0.0f));
-			imgui_io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickDown, _input_gamepad->left_thumb_axis_y() < 0.0f, -std::min(_input_gamepad->left_thumb_axis_y(), 0.0f));
-		}
-		else
-		{
-			imgui_io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
-		}
-	}
+	for (const std::pair<ImGuiKey, unsigned int> &mapping : key_mappings)
+		imgui_io.AddKeyEvent(mapping.first, is_key_down(mapping.second));
+	for (ImGuiMouseButton i = 0; i < ImGuiMouseButton_COUNT; i++)
+		imgui_io.AddMouseButtonEvent(i, is_mouse_button_down(i));
+	for (const wchar_t c : _text_input)
+		imgui_io.AddInputCharacterUTF16(c);
 
 	ImGui::NewFrame();
 
 	// Reset input source to mouse when the cursor is moved
-	if (_input != nullptr && (_input->mouse_movement_delta_x() != 0 || _input->mouse_movement_delta_y() != 0))
+	if (_mouse_position[0] != _last_mouse_position[0] || _mouse_position[1] != _last_mouse_position[1])
 		_imgui_context->NavInputSource = ImGuiInputSource_Mouse;
 
 #if RESHADE_LOCALIZATION
@@ -1048,7 +856,7 @@ void reshade::runtime::draw_gui()
 #endif
 
 	ImVec2 viewport_offset = ImVec2(0, 0);
-	const bool show_spinner = _reload_count > 1 && _tutorial_index != 0;
+	const bool show_spinner = (_reload_count > 1 && _tutorial_index != 0) || _tutorial_index >= 5;
 
 	// Create ImGui widgets and windows
 	if (show_splash_window && !(show_spinner && show_overlay))
@@ -1067,96 +875,86 @@ void reshade::runtime::draw_gui()
 			ImGuiWindowFlags_NoDocking |
 			ImGuiWindowFlags_NoFocusOnAppearing);
 
-		if (show_spinner)
+		ImGui::BeginTable("###layout", 2);
+		ImGui::TableSetupColumn("###spinner", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableNextColumn();
+
+		const float spinner_radius = 16.0f * ImGui::GetFontSize() / 13;
+		const float spinner_thickness = spinner_radius * 10.0f / 16.0f;
+		imgui::spinner((_effects.size() - _reload_remaining_effects) / float(_effects.size()), spinner_radius, spinner_thickness);
+
+		if (!show_spinner)
 		{
-			imgui::spinner((_effects.size() - _reload_remaining_effects) / float(_effects.size()), 16.0f * ImGui::GetFontSize() / 13, 10.0f * ImGui::GetFontSize() / 13);
-		}
-		else
-		{
+			ImGui::TableNextColumn();
+			ImGui::SameLine(15.0f);
+			ImGui::BeginGroup();
+
+			ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (spinner_radius + spinner_thickness * 0.5f - (ImGui::GetTextLineHeightWithSpacing() * 2.0f + 1.0f) * 0.5f));
+
 			ImGui::TextUnformatted("ReShade " VERSION_STRING_PRODUCT);
-
-			if ((s_latest_version[0] > VERSION_MAJOR) ||
-				(s_latest_version[0] == VERSION_MAJOR && s_latest_version[1] > VERSION_MINOR) ||
-				(s_latest_version[0] == VERSION_MAJOR && s_latest_version[1] == VERSION_MINOR && s_latest_version[2] > VERSION_REVISION))
-			{
-				ImGui::TextColored(COLOR_YELLOW, _(
-					"An update is available! Please visit %s and install the new version (v%u.%u.%u)."),
-					"https://reshade.me",
-					s_latest_version[0], s_latest_version[1], s_latest_version[2]);
-			}
-			else
-			{
-				ImGui::Text(_("Visit %s for news, updates, effects and discussion."), "https://reshade.me");
-			}
-
-			ImGui::Spacing();
+			ImGui::Separator();
 
 			if (_reload_remaining_effects != 0 && _reload_remaining_effects != std::numeric_limits<size_t>::max())
 			{
-				ImGui::ProgressBar((_effects.size() - _reload_remaining_effects) / float(_effects.size()), ImVec2(ImGui::GetContentRegionAvail().x, 0), "");
-				ImGui::SameLine(15);
 				ImGui::Text(_(
 					"Compiling (%zu effects remaining) ... "
 					"This might take a while. The application could become unresponsive for some time."),
 					_reload_remaining_effects.load());
 			}
+#if RESHADE_ADDON
+			else if (!addon_all_loaded)
+			{
+				ImGui::TextColored(COLOR_RED, _("There were errors loading some add-ons."));
+				ImGui::SameLine();
+				ImGui::TextColored(COLOR_RED, _("Check the log for more details."));
+			}
+#endif
+			else if (!_last_reload_successful)
+			{
+				ImGui::TextColored(COLOR_RED, _("There were errors loading some effects."));
+				ImGui::SameLine();
+				ImGui::TextColored(COLOR_RED, _("Check the log for more details."));
+			}
+			else if (_mouse_position[0] == 0 && _mouse_position[1] == 0)
+			{
+				ImGui::TextColored(COLOR_YELLOW, _("No keyboard or mouse input available."));
+				if (_gamepad_navigation)
+				{
+					ImGui::SameLine();
+					ImGui::TextColored(COLOR_YELLOW, _("Use gamepad instead: Press 'left + right shoulder + start button' to open the configuration overlay."));
+				}
+			}
+			else if (_tutorial_index == 0)
+			{
+				const std::string label = _("ReShade is now installed successfully! Press '%s' to start the tutorial.");
+				const size_t key_offset = label.find("%s");
+
+				ImGui::TextUnformatted(label.c_str(), label.c_str() + key_offset);
+				ImGui::SameLine(0.0f, 0.0f);
+				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+				ImGui::TextUnformatted(imgui::key_name(_overlay_key_data).c_str());
+				ImGui::PopStyleColor();
+				ImGui::SameLine(0.0f, 0.0f);
+				ImGui::TextUnformatted(label.c_str() + key_offset + 2, label.c_str() + label.size());
+			}
 			else
 			{
-				ImGui::ProgressBar(0.0f, ImVec2(ImGui::GetContentRegionAvail().x, 0), "");
-				ImGui::SameLine(15);
+				const std::string label = _("Press '%s' to open the configuration overlay.");
+				const size_t key_offset = label.find("%s");
 
-				if (_input == nullptr)
-				{
-					ImGui::TextColored(COLOR_YELLOW, _("No keyboard or mouse input available."));
-					if (_input_gamepad != nullptr)
-					{
-						ImGui::SameLine();
-						ImGui::TextColored(COLOR_YELLOW, _("Use gamepad instead: Press 'left + right shoulder + start button' to open the configuration overlay."));
-					}
-				}
-				else if (_tutorial_index == 0)
-				{
-					const std::string label = _("ReShade is now installed successfully! Press '%s' to start the tutorial.");
-					const size_t key_offset = label.find("%s");
-
-					ImGui::TextUnformatted(label.c_str(), label.c_str() + key_offset);
-					ImGui::SameLine(0.0f, 0.0f);
-					ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-					ImGui::TextUnformatted(input::key_name(_overlay_key_data).c_str());
-					ImGui::PopStyleColor();
-					ImGui::SameLine(0.0f, 0.0f);
-					ImGui::TextUnformatted(label.c_str() + key_offset + 2, label.c_str() + label.size());
-				}
-				else
-				{
-					const std::string label = _("Press '%s' to open the configuration overlay.");
-					const size_t key_offset = label.find("%s");
-
-					ImGui::TextUnformatted(label.c_str(), label.c_str() + key_offset);
-					ImGui::SameLine(0.0f, 0.0f);
-					ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-					ImGui::TextUnformatted(input::key_name(_overlay_key_data).c_str());
-					ImGui::PopStyleColor();
-					ImGui::SameLine(0.0f, 0.0f);
-					ImGui::TextUnformatted(label.c_str() + key_offset + 2, label.c_str() + label.size());
-				}
+				ImGui::TextUnformatted(label.c_str(), label.c_str() + key_offset);
+				ImGui::SameLine(0.0f, 0.0f);
+				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+				ImGui::TextUnformatted(imgui::key_name(_overlay_key_data).c_str());
+				ImGui::PopStyleColor();
+				ImGui::SameLine(0.0f, 0.0f);
+				ImGui::TextUnformatted(label.c_str() + key_offset + 2, label.c_str() + label.size());
 			}
 
-			std::string error_message;
-#if RESHADE_ADDON
-			if (!addon_all_loaded)
-				error_message += static_cast<std::string &&>(_("There were errors loading some add-ons.") + " ");
-#endif
-			if (!_last_reload_successful)
-				error_message += static_cast<std::string &&>(_("There were errors loading some effects.") + " ");
-
-			if (!error_message.empty())
-			{
-				error_message += static_cast<std::string &&>(_("Check the log for more details."));
-				ImGui::Spacing();
-				ImGui::TextColored(COLOR_RED, error_message.c_str());
-			}
+			ImGui::EndGroup();
 		}
+
+		ImGui::EndTable();
 
 		viewport_offset.y += ImGui::GetWindowHeight() + _imgui_context->Style.WindowPadding.x; // Add small space between windows
 
@@ -1504,19 +1302,13 @@ void reshade::runtime::draw_gui()
 	// Render ImGui widgets and windows
 	ImGui::Render();
 
-	if (_primary_input_handler && _input != nullptr)
-	{
-		const bool block_input = _input_processing_mode != 0 && (_show_overlay || _block_input_next_frame);
-		const bool block_mouse_input = block_input && (imgui_io.WantCaptureMouse || _input_processing_mode == 2);
-		const bool block_keyboard_input = block_input && (imgui_io.WantCaptureKeyboard || _input_processing_mode == 2);
-
-		_input->block_mouse_input(block_mouse_input);
-		_input->block_keyboard_input(block_keyboard_input);
-		_input->block_mouse_cursor_warping(_show_overlay || _block_input_next_frame || block_mouse_input);
-	}
+	const bool block_input = _input_processing_mode != 0 && (_show_overlay || _block_input_next_frame);
+	block_mouse_input(block_input && (imgui_io.WantCaptureMouse || _input_processing_mode == 2));
+	block_keyboard_input(block_input && (imgui_io.WantCaptureKeyboard || _input_processing_mode == 2));
+	block_mouse_cursor_warping(_show_overlay || _block_input_next_frame || _block_mouse);
 
 	if (ImDrawData *const draw_data = ImGui::GetDrawData();
-		draw_data != nullptr && draw_data->CmdListsCount != 0 && draw_data->TotalVtxCount != 0)
+		draw_data != nullptr && draw_data->CmdLists.Size != 0 && draw_data->TotalVtxCount != 0)
 	{
 		api::command_list *const cmd_list = _graphics_queue->get_immediate_command_list();
 
@@ -1599,8 +1391,7 @@ void reshade::runtime::draw_gui_home()
 
 		ImGui::PopStyleVar();
 
-		if (_input != nullptr &&
-			ImGui::BeginPopupContextItem())
+		if (ImGui::BeginPopupContextItem())
 		{
 			auto preset_shortcut_it = std::find_if(_preset_shortcuts.begin(), _preset_shortcuts.end(),
 				[this](const preset_shortcut &shortcut) { return shortcut.preset_path == _current_preset_path; });
@@ -1612,7 +1403,7 @@ void reshade::runtime::draw_gui_home()
 				shortcut.preset_path = _current_preset_path;
 
 			ImGui::SetNextItemWidth(18.0f * ImGui::GetFontSize());
-			if (imgui::key_input_box("##toggle_key", shortcut.key_data, *_input))
+			if (imgui::key_input_box("##toggle_key", shortcut.key_data, *this))
 			{
 				if (preset_shortcut_it != _preset_shortcuts.end())
 					*preset_shortcut_it = std::move(shortcut);
@@ -1911,7 +1702,7 @@ void reshade::runtime::draw_gui_home()
 
 		if (!_effects_enabled)
 		{
-			ImGui::Text(_("Effects are disabled. Press '%s' to enable them again."), input::key_name(_effects_key_data).c_str());
+			ImGui::Text(_("Effects are disabled. Press '%s' to enable them again."), imgui::key_name(_effects_key_data).c_str());
 			ImGui::Spacing();
 		}
 
@@ -2074,31 +1865,28 @@ void reshade::runtime::draw_gui_settings()
 
 	if (ImGui::CollapsingHeader(_("General"), ImGuiTreeNodeFlags_DefaultOpen))
 	{
-		if (_input != nullptr)
-		{
-			std::string input_processing_mode_items = _(
-				"Pass on all input\n"
-				"Block input when cursor is on overlay\n"
-				"Block all input when overlay is visible\n");
-			std::replace(input_processing_mode_items.begin(), input_processing_mode_items.end(), '\n', '\0');
-			modified |= ImGui::Combo(_("Input processing"), reinterpret_cast<int *>(&_input_processing_mode), input_processing_mode_items.c_str());
+		std::string input_processing_mode_items = _(
+			"Pass on all input\n"
+			"Block input when cursor is on overlay\n"
+			"Block all input when overlay is visible\n");
+		std::replace(input_processing_mode_items.begin(), input_processing_mode_items.end(), '\n', '\0');
+		modified |= ImGui::Combo(_("Input processing"), reinterpret_cast<int *>(&_input_processing_mode), input_processing_mode_items.c_str());
 
-			modified |= imgui::key_input_box(_("Overlay key"), _overlay_key_data, *_input);
+		modified |= imgui::key_input_box(_("Overlay key"), _overlay_key_data, *this);
 
-			modified |= imgui::key_input_box(_("Effect toggle key"), _effects_key_data, *_input);
-			modified |= imgui::key_input_box(_("Effect reload key"), _reload_key_data, *_input);
+		modified |= imgui::key_input_box(_("Effect toggle key"), _effects_key_data, *this);
+		modified |= imgui::key_input_box(_("Effect reload key"), _reload_key_data, *this);
 
-			modified |= imgui::key_input_box(_("Previous preset key"), _prev_preset_key_data, *_input);
-			modified |= imgui::key_input_box(_("Next preset key"), _next_preset_key_data, *_input);
+		modified |= imgui::key_input_box(_("Previous preset key"), _prev_preset_key_data, *this);
+		modified |= imgui::key_input_box(_("Next preset key"), _next_preset_key_data, *this);
 
-			modified |= ImGui::SliderInt(_("Preset transition duration"), reinterpret_cast<int *>(&_preset_transition_duration), 0, 10 * 1000);
-			ImGui::SetItemTooltip(_(
-				"Make a smooth transition when switching presets, but only for floating point values.\n"
-				"Recommended for multiple presets that contain the same effects, otherwise set this to zero.\n"
-				"Values are in milliseconds."));
+		modified |= ImGui::SliderInt(_("Preset transition duration"), reinterpret_cast<int *>(&_preset_transition_duration), 0, 10 * 1000);
+		ImGui::SetItemTooltip(_(
+			"Make a smooth transition when switching presets, but only for floating point values.\n"
+			"Recommended for multiple presets that contain the same effects, otherwise set this to zero.\n"
+			"Values are in milliseconds."));
 
-			ImGui::Spacing();
-		}
+		ImGui::Spacing();
 
 		modified |= imgui::file_input_box(_("Start-up preset"), nullptr, _startup_preset_path, _file_selection_path, { L".ini", L".txt" });
 		ImGui::SetItemTooltip(_("When not empty, reset the current preset to this file during reloads."));
@@ -2125,10 +1913,7 @@ void reshade::runtime::draw_gui_settings()
 
 	if (ImGui::CollapsingHeader(_("Screenshots"), ImGuiTreeNodeFlags_DefaultOpen))
 	{
-		if (_input != nullptr)
-		{
-			modified |= imgui::key_input_box(_("Screenshot key"), _screenshot_key_data, *_input);
-		}
+		modified |= imgui::key_input_box(_("Screenshot key"), _screenshot_key_data, *this);
 
 		modified |= imgui::directory_input_box(_("Screenshot path"), _screenshot_path, _file_selection_path);
 
@@ -2167,7 +1952,7 @@ void reshade::runtime::draw_gui_settings()
 		}
 
 		// HDR screenshots have no alpha channel
-		if (_back_buffer_format == api::format::r16g16b16a16_float || _back_buffer_color_space == api::color_space::hdr10_pq)
+		if (_back_buffer_format == api::format::r16g16b16a16_float || _back_buffer_color_space == api::color_space::hdr10_pq || _back_buffer_color_space == api::color_space::hdr10_hlg)
 		{
 			int hdr_screenshot_format = _screenshot_format == 3 ? 1 : 0;
 			if (ImGui::Combo(_("Screenshot format"), reinterpret_cast<int *>(&hdr_screenshot_format), "Portable Network Graphics (*.png)\0JPEG XL Lossless (*.jxl)\0"))
@@ -2304,7 +2089,7 @@ void reshade::runtime::draw_gui_settings()
 		modified |= ImGui::Checkbox(_("Group effect files with tabs instead of a tree"), &_variable_editor_tabs);
 
 		#pragma region Style
-		if (ImGui::Combo(_("Global style"), &_style_index, "Dark\0Light\0Default\0Custom Simple\0Custom Advanced\0Solarized Dark\0Solarized Light\0"))
+		if (ImGui::Combo(_("Global style"), &_style_index, "Dark\0Light\0Default\0Custom Simple\0Custom Advanced\0"))
 		{
 			modified = true;
 			load_custom_style();
@@ -2396,7 +2181,7 @@ void reshade::runtime::draw_gui_settings()
 		#pragma endregion
 
 		#pragma region Editor Style
-		if (ImGui::Combo(_("Text editor style"), &_editor_style_index, "Dark\0Light\0Custom\0Solarized Dark\0Solarized Light\0"))
+		if (ImGui::Combo(_("Text editor style"), &_editor_style_index, "Dark\0Light\0Custom\0"))
 		{
 			modified = true;
 			load_custom_style();
@@ -2485,11 +2270,8 @@ void reshade::runtime::draw_gui_settings()
 			ImGui::EndGroup();
 			ImGui::SetItemTooltip(_("Check to always show, fill out to only show while overlay is open."));
 
-			if (_input != nullptr)
-			{
-				modified |= imgui::key_input_box(_("FPS key"), _fps_key_data, *_input);
-				modified |= imgui::key_input_box(_("Frame time key"), _frametime_key_data, *_input);
-			}
+			modified |= imgui::key_input_box(_("FPS key"), _fps_key_data, *this);
+			modified |= imgui::key_input_box(_("Frame time key"), _frametime_key_data, *this);
 
 			if (_show_clock)
 				modified |= ImGui::Combo(_("Clock format"), reinterpret_cast<int *>(&_clock_format), "HH:mm\0HH:mm:ss\0yyyy-MM-dd HH:mm:ss\0");
@@ -2727,104 +2509,104 @@ void reshade::runtime::draw_gui_statistics()
 	{
 		struct texture_format_info
 		{
-			explicit texture_format_info(reshadefx::texture_format format)
+			explicit texture_format_info(reshadefx::effect::texture_format format)
 			{
 				switch (format)
 				{
 				default:
 					assert(false);
 					[[fallthrough]];
-				case reshadefx::texture_format::unknown:
+				case reshadefx::effect::texture_format::unknown:
 					name = "unknown";
 					bytes_per_pixel = 0;
 					components = 0;
 					break;
-				case reshadefx::texture_format::r8:
+				case reshadefx::effect::texture_format::r8:
 					name = "R8";
 					bytes_per_pixel = 1;
 					components = 1;
 					break;
-				case reshadefx::texture_format::r16f:
+				case reshadefx::effect::texture_format::r16f:
 					name = "R16F";
 					bytes_per_pixel = 2;
 					components = 1;
 					break;
-				case reshadefx::texture_format::r16:
+				case reshadefx::effect::texture_format::r16:
 					name = "R16";
 					bytes_per_pixel = 2;
 					components = 1;
 					break;
-				case reshadefx::texture_format::r32f:
+				case reshadefx::effect::texture_format::r32f:
 					name = "R32F";
 					bytes_per_pixel = 4;
 					components = 1;
 					break;
-				case reshadefx::texture_format::r32u:
+				case reshadefx::effect::texture_format::r32u:
 					name = "R32U";
 					bytes_per_pixel = 4;
 					components = 1;
 					break;
-				case reshadefx::texture_format::r32i:
+				case reshadefx::effect::texture_format::r32i:
 					name = "R32I";
 					bytes_per_pixel = 4;
 					components = 1;
 					break;
-				case reshadefx::texture_format::rg8:
+				case reshadefx::effect::texture_format::rg8:
 					name = "RG8";
 					bytes_per_pixel = 2;
 					components = 2;
 					break;
-				case reshadefx::texture_format::rg16f:
+				case reshadefx::effect::texture_format::rg16f:
 					name = "RG16F";
 					bytes_per_pixel = 4;
 					components = 2;
 					break;
-				case reshadefx::texture_format::rg16:
+				case reshadefx::effect::texture_format::rg16:
 					name = "RG16";
 					bytes_per_pixel = 4;
 					components = 2;
 					break;
-				case reshadefx::texture_format::rg32f:
+				case reshadefx::effect::texture_format::rg32f:
 					name = "RG32F";
 					bytes_per_pixel = 8;
 					components = 2;
 					break;
-				case reshadefx::texture_format::rgba8:
+				case reshadefx::effect::texture_format::rgba8:
 					name = "RGBA8";
 					bytes_per_pixel = 4;
 					components = 4;
 					break;
-				case reshadefx::texture_format::rgba16f:
+				case reshadefx::effect::texture_format::rgba16f:
 					name = "RGBA16F";
 					bytes_per_pixel = 8;
 					components = 4;
 					break;
-				case reshadefx::texture_format::rgba16:
+				case reshadefx::effect::texture_format::rgba16:
 					name = "RGBA16";
 					bytes_per_pixel = 8;
 					components = 4;
 					break;
-				case reshadefx::texture_format::rgba32f:
+				case reshadefx::effect::texture_format::rgba32f:
 					name = "RGBA32F";
 					bytes_per_pixel = 16;
 					components = 4;
 					break;
-				case reshadefx::texture_format::rgba32u:
+				case reshadefx::effect::texture_format::rgba32u:
 					name = "RGBA32U";
 					bytes_per_pixel = 16;
 					components = 4;
 					break;
-				case reshadefx::texture_format::rgba32i:
+				case reshadefx::effect::texture_format::rgba32i:
 					name = "RGBA32I";
 					bytes_per_pixel = 16;
 					components = 4;
 					break;
-				case reshadefx::texture_format::rgb10a2:
+				case reshadefx::effect::texture_format::rgb10a2:
 					name = "RGB10A2";
 					bytes_per_pixel = 4;
 					components = 4;
 					break;
-				case reshadefx::texture_format::rg11b10f:
+				case reshadefx::effect::texture_format::rg11b10f:
 					name = "RG11B10F";
 					bytes_per_pixel = 4;
 					components = 3;
@@ -2861,8 +2643,7 @@ void reshade::runtime::draw_gui_statistics()
 			ImGui::BeginGroup();
 
 			size_t memory_size = 0;
-
-			for (uint32_t level = 0, width = tex.width, height = tex.height, depth = tex.depth; level < tex.levels; ++level, width /= 2, height /= 2, depth /= 2)
+			for (uint32_t level = 0, width = tex.width, height = tex.height, depth = tex.depth; level < tex.levels; ++level, width = std::max(width / 2, 1u), height = std::max(height / 2, 1u), depth = std::max(depth / 2, 1u))
 				memory_size += static_cast<size_t>(width) * static_cast<size_t>(height) * static_cast<size_t>(depth) * texture_format_info(tex.format).bytes_per_pixel;
 
 			post_processing_memory_size += memory_size;
@@ -2870,14 +2651,14 @@ void reshade::runtime::draw_gui_statistics()
 			ImGui::TextColored(ImVec4(1, 1, 1, 1), "%s%s", tex.unique_name.c_str(), tex.shared.size() > 1 ? " (pooled)" : "");
 			switch (tex.type)
 			{
-			case reshadefx::texture_type::texture_1d:
+			case reshadefx::effect::texture_type::texture_1d:
 				ImGui::Text("%u | %u mipmap(s) | %s | %.3f MiB",
 					tex.width,
 					tex.levels - 1,
 					format_info.name,
 					memory_size / memory_size_unit);
 				break;
-			case reshadefx::texture_type::texture_2d:
+			case reshadefx::effect::texture_type::texture_2d:
 				ImGui::Text("%ux%u | %u mipmap(s) | %s | %.3f MiB",
 					tex.width,
 					tex.height,
@@ -2885,7 +2666,7 @@ void reshade::runtime::draw_gui_statistics()
 					format_info.name,
 					memory_size / memory_size_unit);
 				break;
-			case reshadefx::texture_type::texture_3d:
+			case reshadefx::effect::texture_type::texture_3d:
 				ImGui::Text("%ux%ux%u | %u mipmap(s) | %s | %.3f MiB",
 					tex.width,
 					tex.height,
@@ -2914,7 +2695,7 @@ void reshade::runtime::draw_gui_statistics()
 					pass_name = tech.name + ' ' + pass_name;
 
 					bool referenced = false;
-					for (const reshadefx::texture_binding &binding : tech.permutations[0].passes[pass_index].texture_bindings)
+					for (const reshadefx::effect::texture_binding &binding : tech.permutations[0].passes[pass_index].texture_bindings)
 					{
 						if (_effects[tech.effect_index].permutations[0].module.samplers[binding.index].texture_name == tex.unique_name)
 						{
@@ -2924,7 +2705,7 @@ void reshade::runtime::draw_gui_statistics()
 						}
 					}
 
-					for (const reshadefx::storage_binding &binding : tech.permutations[0].passes[pass_index].storage_bindings)
+					for (const reshadefx::effect::storage_binding &binding : tech.permutations[0].passes[pass_index].storage_bindings)
 					{
 						if (_effects[tech.effect_index].permutations[0].module.storages[binding.index].texture_name == tex.unique_name)
 						{
@@ -2949,11 +2730,11 @@ void reshade::runtime::draw_gui_statistics()
 				}
 			}
 
-			const bool supports_saving = (tex.type != reshadefx::texture_type::texture_3d) && (
-				tex.format == reshadefx::texture_format::r8 ||
-				tex.format == reshadefx::texture_format::rg8 ||
-				tex.format == reshadefx::texture_format::rgba8 ||
-				tex.format == reshadefx::texture_format::rgb10a2);
+			const bool supports_saving = (tex.type != reshadefx::effect::texture_type::texture_3d) && (
+				tex.format == reshadefx::effect::texture_format::r8 ||
+				tex.format == reshadefx::effect::texture_format::rg8 ||
+				tex.format == reshadefx::effect::texture_format::rgba8 ||
+				tex.format == reshadefx::effect::texture_format::rgb10a2);
 
 			const float button_size = ImGui::GetFrameHeight();
 			const float button_spacing = _imgui_context->Style.ItemInnerSpacing.x;
@@ -2997,7 +2778,7 @@ void reshade::runtime::draw_gui_statistics()
 				ImGui::EndPopup();
 			}
 
-			if (tex.type == reshadefx::texture_type::texture_2d)
+			if (tex.type == reshadefx::effect::texture_type::texture_2d)
 			{
 				if (bool check = _preview_texture == texture_index && _preview_size[0] == 0; ImGui::RadioButton(_("Preview scaled"), check))
 				{
@@ -3141,14 +2922,24 @@ void reshade::runtime::draw_gui_about()
 {
 	ImGui::TextUnformatted("ReShade " VERSION_STRING_PRODUCT);
 
-	ImGui::SameLine(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("https://reshade.me").x, ImGui::GetStyle().ItemSpacing.x);
-	ImGui::TextLinkOpenURL("https://reshade.me");
-
 	ImGui::Separator();
 
 	ImGui::PushTextWrapPos();
 
 	ImGui::TextUnformatted(_("Developed and maintained by crosire."));
+
+	{
+		const std::string label = _("Visit %s for news, updates, effects and discussion.");
+		const size_t key_offset = label.find("%s");
+		ImGui::TextUnformatted(label.c_str(), label.c_str() + key_offset);
+		ImGui::SameLine(0.0f, 0.0f);
+		ImGui::TextLinkOpenURL("https://reshade.me");
+		ImGui::SameLine(0.0f, 0.0f);
+		ImGui::TextUnformatted(label.c_str() + key_offset + 2, label.c_str() + label.size());
+	}
+
+	ImGui::Spacing();
+
 	ImGui::TextUnformatted(_("This project makes use of several open source libraries, licenses of which are listed below:"));
 
 	if (ImGui::CollapsingHeader("ReShade", ImGuiTreeNodeFlags_DefaultOpen))
@@ -3218,16 +3009,6 @@ THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMP
 	{
 		const resources::data_resource resource = resources::load_data_resource(IDR_LICENSE_OPENXR);
 		ImGui::TextUnformatted(static_cast<const char *>(resource.data), static_cast<const char *>(resource.data) + resource.data_size);
-	}
-	if (ImGui::CollapsingHeader("Solarized"))
-	{
-		ImGui::TextUnformatted("Copyright (C) 2011 Ethan Schoonover\
-\
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\
-\
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\
-\
-THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.");
 	}
 	if (ImGui::CollapsingHeader("Fork Awesome"))
 	{
@@ -3922,8 +3703,7 @@ void reshade::runtime::draw_variable_editor()
 			{
 				ImGui::SetNextItemWidth(18.0f * ImGui::GetFontSize());
 				if (variable.supports_toggle_key() &&
-					_input != nullptr &&
-					imgui::key_input_box("##toggle_key", variable.toggle_key_data, *_input))
+					imgui::key_input_box("##toggle_key", variable.toggle_key_data, *this))
 					modified = true;
 
 				if (ImGui::Button(ICON_FK_UNDO " " + _("Reset to default"), ImVec2(18.0f * ImGui::GetFontSize(), 0)))
@@ -3949,7 +3729,7 @@ void reshade::runtime::draw_variable_editor()
 			if (variable.toggle_key_data[0] != 0)
 			{
 				ImGui::SameLine(ImGui::GetContentRegionAvail().x - 120);
-				ImGui::TextDisabled("%s", input::key_name(variable.toggle_key_data).c_str());
+				ImGui::TextDisabled("%s", imgui::key_name(variable.toggle_key_data).c_str());
 			}
 
 			ImGui::PopID();
@@ -3971,7 +3751,7 @@ void reshade::runtime::draw_variable_editor()
 
 		// Draw preprocessor definition list after all uniforms of an effect file
 		std::vector<std::pair<std::string, std::string>> &effect_definitions = _preset_preprocessor_definitions[effect_name];
-		std::vector<std::pair<std::string, std::string>>::iterator modified_definition;
+		size_t modified_definition_index = std::numeric_limits<size_t>::max();
 
 		if (!effect.definitions.empty())
 		{
@@ -4013,12 +3793,12 @@ void reshade::runtime::draw_variable_editor()
 							if (definition_scope == &effect_definitions)
 							{
 								definition_it->second = value;
-								modified_definition = definition_it;
+								modified_definition_index = std::distance(effect_definitions.begin(), definition_it);
 							}
 							else
 							{
 								effect_definitions.emplace_back(definition.first, value);
-								modified_definition = effect_definitions.end() - 1;
+								modified_definition_index = effect_definitions.size() - 1;
 							}
 						}
 					}
@@ -4078,10 +3858,10 @@ void reshade::runtime::draw_variable_editor()
 			const bool reload_successful_before = _last_reload_successful;
 
 			// Reload current effect file
-			if (!reload_effect(effect_index) && modified_definition != std::vector<std::pair<std::string, std::string>>::iterator())
+			if (!reload_effect(effect_index) && modified_definition_index < effect_definitions.size())
 			{
 				// The preprocessor definition that was just modified caused the effect to not compile, so reset to default and try again
-				effect_definitions.erase(modified_definition);
+				effect_definitions.erase(effect_definitions.begin() + modified_definition_index);
 
 				if (reload_effect(effect_index))
 				{
@@ -4369,8 +4149,8 @@ void reshade::runtime::draw_technique_editor()
 				ImGui::Separator();
 
 				ImGui::SetNextItemWidth(18.0f * ImGui::GetFontSize());
-				if (_input != nullptr && !force_enabled &&
-					imgui::key_input_box("##toggle_key", tech.toggle_key_data, *_input))
+				if (!force_enabled &&
+					imgui::key_input_box("##toggle_key", tech.toggle_key_data, *this))
 				{
 					if (_auto_save_preset)
 						save_current_preset();
@@ -4410,7 +4190,7 @@ void reshade::runtime::draw_technique_editor()
 					ImGui::CloseCurrentPopup();
 				}
 
-				if (is_not_top || is_not_bottom || (_input != nullptr && !force_enabled))
+				if (is_not_top || is_not_bottom || !force_enabled)
 					ImGui::Separator();
 
 				if (ImGui::Button(ICON_FK_FOLDER " " + _("Open folder in explorer"), ImVec2(18.0f * ImGui::GetFontSize(), 0)))
@@ -4488,7 +4268,7 @@ void reshade::runtime::draw_technique_editor()
 			if (tech.toggle_key_data[0] != 0)
 			{
 				ImGui::SameLine(ImGui::GetContentRegionAvail().x - 10.0f * ImGui::GetFontSize());
-				ImGui::TextDisabled("%s", input::key_name(tech.toggle_key_data).c_str());
+				ImGui::TextDisabled("%s", imgui::key_name(tech.toggle_key_data).c_str());
 			}
 
 			if (draw_border)
@@ -4656,7 +4436,7 @@ void reshade::runtime::draw_code_editor(editor_instance &instance)
 {
 	if (!instance.generated &&
 		(ImGui::Button(ICON_FK_FLOPPY " " + _("Save"), ImVec2(ImGui::GetContentRegionAvail().x, 0)) ||
-			(_input != nullptr && _input->is_key_pressed('S', true, false, false))))
+			(is_key_pressed('S', true, false, false))))
 	{
 		// Write current editor text to file
 		if (FILE *const file = _wfsopen(instance.file_path.c_str(), L"wb", SH_DENYWR))
@@ -4694,10 +4474,6 @@ void reshade::runtime::draw_code_editor(editor_instance &instance)
 
 bool reshade::runtime::init_imgui_resources()
 {
-	// Adjust default font size based on the vertical resolution
-	if (_font_size == 13.0f)
-		_imgui_context->Style.FontScaleMain = _height >= 2160 ? 2.0f : _height >= 1440 ? 1.5f : 1.0f;
-
 	const bool has_combined_sampler_and_view = _device->check_capability(api::device_caps::sampler_with_resource_view);
 
 	if (_imgui_sampler_state == 0)
@@ -4952,7 +4728,7 @@ void reshade::runtime::render_imgui_draw_data(api::command_list *cmd_list, ImDra
 	if (ImDrawIdx *idx_dst;
 		_device->map_buffer_region(_imgui_indices[buffer_index], 0, UINT64_MAX, api::map_access::write_only, reinterpret_cast<void **>(&idx_dst)))
 	{
-		for (int n = 0; n < draw_data->CmdListsCount; ++n)
+		for (int n = 0; n < draw_data->CmdLists.Size; ++n)
 		{
 			const ImDrawList *const draw_list = draw_data->CmdLists[n];
 			std::memcpy(idx_dst, draw_list->IdxBuffer.Data, draw_list->IdxBuffer.Size * sizeof(ImDrawIdx));
@@ -4964,7 +4740,7 @@ void reshade::runtime::render_imgui_draw_data(api::command_list *cmd_list, ImDra
 	if (ImDrawVert *vtx_dst;
 		_device->map_buffer_region(_imgui_vertices[buffer_index], 0, UINT64_MAX, api::map_access::write_only, reinterpret_cast<void **>(&vtx_dst)))
 	{
-		for (int n = 0; n < draw_data->CmdListsCount; ++n)
+		for (int n = 0; n < draw_data->CmdLists.Size; ++n)
 		{
 			const ImDrawList *const draw_list = draw_data->CmdLists[n];
 			std::memcpy(vtx_dst, draw_list->VtxBuffer.Data, draw_list->VtxBuffer.Size * sizeof(ImDrawVert));
@@ -5016,7 +4792,7 @@ void reshade::runtime::render_imgui_draw_data(api::command_list *cmd_list, ImDra
 		cmd_list->push_descriptors(api::shader_stage::pixel, _imgui_pipeline_layout, 0, api::descriptor_table_update { {}, 0, 0, 1, api::descriptor_type::sampler, &_imgui_sampler_state });
 
 	int vtx_offset = 0, idx_offset = 0;
-	for (int n = 0; n < draw_data->CmdListsCount; ++n)
+	for (int n = 0; n < draw_data->CmdLists.Size; ++n)
 	{
 		const ImDrawList *const draw_list = draw_data->CmdLists[n];
 
